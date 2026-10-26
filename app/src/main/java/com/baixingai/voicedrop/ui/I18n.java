@@ -79,6 +79,16 @@ public final class I18n {
 
     private static Map<String, String> englishCatalog() {
         Map<String, String> copy = new HashMap<>();
+        copy.put("账号已切换，请重新打开写书页面", "Your account changed. Reopen the book writer.");
+        copy.put("作者", "Author");
+        copy.put("留空则不署名", "Leave blank for no byline");
+        copy.put("填写作者或重试", "Enter an author or retry");
+        copy.put("正在读取名字…", "Loading your name…");
+        copy.put("修改作者会同步到设置里的名字", "Changing the author also updates your name in Settings");
+        copy.put("名字读取失败，提交时会重试；改名会同步到设置", "Couldn't load your name. We'll retry when you submit; edits also update Settings.");
+        copy.put("不上公开列表；已有链接仍可阅读，以后可在书页菜单中修改", "Hide from public lists. Existing links still work; you can change this in the book menu later.");
+        copy.put("无法读取作者名字，请稍后重试或填写作者", "Couldn't load the author. Retry later or enter a name.");
+        copy.put("作者名字未保存，尚未提交写书，请重试", "The author name wasn't saved. Your book hasn't been submitted; please retry.");
         copy.put("阅读字号", "Reading font size");
         copy.put("字号", "Font size");
         copy.put("社区文章、分享文章和书的正文大小", "Text size in community articles, shared articles and books");

@@ -6,6 +6,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.TextWatcher;
@@ -27,12 +28,17 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.baixingai.voicedrop.core.BookWritingResult;
+import com.baixingai.voicedrop.core.BookWritingAuthor;
+import com.baixingai.voicedrop.data.BookWritingService;
+import com.baixingai.voicedrop.data.SettingsStore;
+import com.baixingai.voicedrop.ui.IosSwitch;
 import com.baixingai.voicedrop.core.BookWritingSeed;
 import com.baixingai.voicedrop.data.AuthStore;
 import com.baixingai.voicedrop.data.ReferralManager;
 import com.baixingai.voicedrop.data.Prices;
 import com.baixingai.voicedrop.data.UsageStore;
 import com.baixingai.voicedrop.net.HttpClient;
+import com.baixingai.voicedrop.net.Api;
 import com.baixingai.voicedrop.ui.PageTitleBar;
 import com.baixingai.voicedrop.ui.SystemBarDefaults;
 import com.baixingai.voicedrop.ui.Theme;
@@ -57,6 +63,14 @@ public final class BookWritingActivity extends VoiceDropActivity {
     private LinearLayout content;
     private LinearLayout bottomBar;
     private EditText seed;
+    private EditText authorField;
+    private TextView authorHint;
+    private IosSwitch hiddenToggle;
+    private final BookWritingAuthor author = new BookWritingAuthor();
+    private boolean bindingAuthor;
+    private boolean hidden;
+    private boolean authorLoadFailed;
+    private String authorBearer;
     private String seedArticleTitle;
     private String seedArticleBody;
     private TextView submit;
@@ -86,6 +100,7 @@ public final class BookWritingActivity extends VoiceDropActivity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        authorBearer = new AuthStore(this).bearer();
         price = Prices.current(this).book;
         seedArticleTitle = getIntent().getStringExtra("book_seed_article_title");
         seedArticleBody = getIntent().getStringExtra("book_seed_article_body");
@@ -113,7 +128,13 @@ public final class BookWritingActivity extends VoiceDropActivity {
         bottomBar = buildBottomBar();
         page.addView(bottomBar, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root);
-        renderForm("");
+        if (state != null) {
+            if (state.getBoolean("authorKnown")) author.load(state.getString("loadedAuthor", ""));
+            if (state.getBoolean("authorEdited")) author.edit(state.getString("authorDraft", ""));
+            hidden = state.getBoolean("hidden");
+        }
+        renderForm(state == null ? "" : state.getString("bookSeed", ""));
+        loadAuthor();
         loadWritingContext();
     }
 
@@ -144,7 +165,7 @@ public final class BookWritingActivity extends VoiceDropActivity {
         content.addView(priceHero(), matchWrap());
         if (balance != null && balance < price) content.addView(earnSection(), topMargin(dp(18)));
         content.addView(seedSection(preservedSeed), topMargin(dp(18)));
-        content.addView(pipelineSection(), topMargin(dp(18)));
+        content.addView(optionsSection(), topMargin(dp(18)));
         status = text("", 13, Theme.RED, Typeface.NORMAL);
         status.setVisibility(View.GONE);
         content.addView(status, topMargin(dp(12)));
@@ -245,48 +266,98 @@ public final class BookWritingActivity extends VoiceDropActivity {
         return section;
     }
 
-    private View pipelineSection() {
-        LinearLayout section = vertical();
-        section.addView(sectionLabel("怎么写成"));
+    private View optionsSection() {
         LinearLayout card = vertical();
         card.setBackground(roundWithStroke(Theme.CARD, 8, Theme.BORDER_CHROME, 1));
-        card.addView(pipelineRow("1", "拆大纲", "AI 建筑师把中心思想拆成一环扣一环的章节"));
+        LinearLayout authorRow = new LinearLayout(this);
+        authorRow.setGravity(Gravity.CENTER_VERTICAL);
+        authorRow.setPadding(dp(14), dp(8), dp(14), dp(8));
+        authorRow.addView(text("作者", 15, Theme.INK, Typeface.BOLD));
+        authorField = new EditText(this);
+        authorField.setTextSize(15);
+        authorField.setTextColor(Theme.INK);
+        authorField.setHintTextColor(Theme.FAINT);
+        authorField.setSingleLine(true);
+        authorField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        authorField.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        authorField.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        authorField.setText(author.draft());
+        authorField.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence value, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence value, int start, int before, int count) {
+                if (!bindingAuthor) author.edit(value.toString());
+            }
+            @Override public void afterTextChanged(Editable value) {}
+        });
+        authorRow.addView(authorField, new LinearLayout.LayoutParams(0, dp(44), 1));
+        card.addView(authorRow);
+        authorHint = text("", 12, Theme.SECONDARY, Typeface.NORMAL);
+        authorHint.setPadding(dp(14), 0, dp(14), dp(12));
+        card.addView(authorHint);
+        updateAuthorHint();
         card.addView(divider());
-        card.addView(pipelineRow("2", "并行写", "每章一个写手，费曼式大白话，名词当场讲人话"));
-        card.addView(divider());
-        card.addView(pipelineRow("3", "独立评审", "另一个 AI 只看成稿挑错，不过就打回重写"));
-        card.addView(divider());
-        card.addView(pipelineRow("4", "上你的架", "过一章发一章到「写书」书架，署你的名字（设置里的「名字」）"));
-        section.addView(card, topMargin(dp(8)));
-        return section;
+        LinearLayout hiddenRow = new LinearLayout(this);
+        hiddenRow.setGravity(Gravity.CENTER_VERTICAL);
+        hiddenRow.setPadding(dp(14), dp(13), dp(14), dp(13));
+        LinearLayout labels = vertical();
+        labels.addView(text("隐藏", 15, Theme.INK, Typeface.BOLD));
+        labels.addView(text("不上公开列表；已有链接仍可阅读，以后可在书页菜单中修改", 12, Theme.SECONDARY, Typeface.NORMAL), topMargin(dp(4)));
+        LinearLayout.LayoutParams labelsParams = new LinearLayout.LayoutParams(0, -2, 1);
+        labelsParams.rightMargin = dp(12);
+        hiddenRow.addView(labels, labelsParams);
+        hiddenToggle = new IosSwitch(this);
+        hiddenToggle.setContentDescription(com.baixingai.voicedrop.ui.I18n.text(this, "隐藏"));
+        hiddenToggle.setChecked(hidden);
+        hiddenToggle.setOnCheckedChangeListener((button, checked) -> hidden = checked);
+        hiddenRow.addView(hiddenToggle, new LinearLayout.LayoutParams(dp(50), dp(30)));
+        hiddenRow.setOnClickListener(v -> { if (!sending) hiddenToggle.setChecked(!hiddenToggle.isChecked()); });
+        card.addView(hiddenRow);
+        return card;
     }
 
-    private View pipelineRow(String number, String titleValue, String copy) {
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.TOP);
-        row.setPadding(dp(14), dp(12), dp(14), dp(12));
-        TextView numberView = text(number, 15, Theme.ACCENT, Typeface.BOLD);
-        numberView.setGravity(Gravity.CENTER);
-        numberView.setBackground(round(Theme.ACCENT_SOFT, 8));
-        row.addView(numberView, new LinearLayout.LayoutParams(dp(32), dp(32)));
-        LinearLayout labels = vertical();
-        TextView title = text(titleValue, 15, Theme.INK, Typeface.BOLD);
-        title.setLineSpacing(dp(1), 1f);
-        labels.addView(title);
-        TextView subtitle = text(copy, 13, Theme.SECONDARY, Typeface.NORMAL);
-        subtitle.setLineSpacing(dp(2), 1f);
-        labels.addView(subtitle, topMargin(dp(3)));
-        LinearLayout.LayoutParams labelsParams = new LinearLayout.LayoutParams(0, -2, 1);
-        labelsParams.leftMargin = dp(12);
-        row.addView(labels, labelsParams);
-        return row;
+    private void updateAuthorHint() {
+        if (authorField == null) return;
+        String placeholder = author.loadedName() != null ? "留空则不署名"
+                : authorLoadFailed ? "填写作者或重试" : "正在读取名字…";
+        authorField.setHint(com.baixingai.voicedrop.ui.I18n.text(this, placeholder));
+        authorHint.setText(com.baixingai.voicedrop.ui.I18n.text(this, authorLoadFailed
+                ? "名字读取失败，提交时会重试；改名会同步到设置"
+                : "修改作者会同步到设置里的名字"));
+    }
+
+    private void loadAuthor() {
+        io.execute(() -> {
+            String name = null;
+            try {
+                HttpClient.Response response = new HttpClient().get(Api.filesBase() + "/style", authorBearer);
+                if (response.ok()) name = new JSONObject(response.text()).optString("name", "");
+            } catch (Exception ignored) {}
+            String loaded = name;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed() || submitted) return;
+                if (!authorBearer.equals(new AuthStore(this).bearer())) {
+                    authorLoadFailed = true;
+                    updateAuthorHint();
+                    showStatus("账号已切换，请重新打开写书页面");
+                    return;
+                }
+                authorLoadFailed = loaded == null;
+                if (loaded != null) {
+                    author.load(loaded);
+                    bindingAuthor = true;
+                    authorField.setText(author.draft());
+                    bindingAuthor = false;
+                }
+                updateAuthorHint();
+            });
+        });
     }
 
     private View divider() {
         View view = new View(this);
         view.setBackgroundColor(DIVIDER);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dpF(1));
-        params.setMargins(dp(58), 0, dp(14), 0);
+        params.setMargins(dp(14), 0, dp(14), 0);
         view.setLayoutParams(params);
         return view;
     }
@@ -389,16 +460,49 @@ public final class BookWritingActivity extends VoiceDropActivity {
         updateSubmitState();
         hideKeyboard();
         showSubmitLoading();
+        BookWritingAuthor authorSnapshot = author.copy();
+        String submissionBearer = authorBearer;
+        boolean requestedHidden = hidden;
         io.execute(() -> {
             BookWritingResult result = BookWritingResult.from(0, "");
+            String authorError = null;
             try {
-                byte[] body = new JSONObject().put("seed", value).toString().getBytes(StandardCharsets.UTF_8);
-                HttpClient.Response response = new HttpClient().postJson(API, new AuthStore(this).bearer(), body,
-                        new HttpClient.RequestOptions().readTimeoutMs(30_000));
-                result = BookWritingResult.from(response.code, response.text());
-            } catch (Exception ignored) {}
+                HttpClient http = new HttpClient();
+                BookWritingService service = new BookWritingService(new BookWritingService.Gateway() {
+                    @Override public void checkIdentity() throws BookWritingService.SessionException {
+                        if (!submissionBearer.equals(new AuthStore(BookWritingActivity.this).bearer()))
+                            throw new BookWritingService.SessionException();
+                    }
+                    @Override public String loadAuthor() throws Exception {
+                        HttpClient.Response response = http.get(Api.filesBase() + "/style", submissionBearer);
+                        if (!response.ok()) throw new IllegalStateException("style HTTP " + response.code);
+                        return new JSONObject(response.text()).optString("name", "");
+                    }
+                    @Override public void saveAuthor(String name) throws Exception {
+                        HttpClient.Response response = http.putBytes(Api.filesBase() + "/style", submissionBearer,
+                                "application/json", SettingsStore.nameBody(name).toString().getBytes(StandardCharsets.UTF_8));
+                        if (!response.ok()) throw new IllegalStateException("save name HTTP " + response.code);
+                    }
+                    @Override public HttpClient.Response create(JSONObject payload) throws Exception {
+                        byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
+                        return http.postJson(API, submissionBearer, body,
+                                new HttpClient.RequestOptions().readTimeoutMs(30_000));
+                    }
+                });
+                result = service.submit(value, authorSnapshot, requestedHidden);
+            } catch (BookWritingService.AuthorException | BookWritingService.SessionException e) { authorError = e.getMessage(); }
+            catch (Exception ignored) {}
             BookWritingResult finalResult = result;
-            runOnUiThread(() -> showResult(finalResult));
+            String finalAuthorError = authorError;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (finalAuthorError != null) {
+                    hideSubmitLoading();
+                    sending = false;
+                    showStatus(finalAuthorError);
+                    updateSubmitState();
+                } else showResult(finalResult);
+            });
         });
     }
 
@@ -452,6 +556,9 @@ public final class BookWritingActivity extends VoiceDropActivity {
         boolean enabled = seed != null && BookWritingSeed.canSubmit(seed.getText().toString(), hasSeedArticle())
                 && !sending && !submitted && (balance == null || balance >= price);
         submit.setEnabled(enabled);
+        if (authorField != null) authorField.setEnabled(!sending && !submitted);
+        if (hiddenToggle != null) hiddenToggle.setEnabled(!sending && !submitted);
+        if (seed != null) seed.setEnabled(!sending && !submitted);
         double gap = balance == null ? 0 : Math.max(0, price - balance);
         submit.setText(sending ? com.baixingai.voicedrop.ui.I18n.text(this, "提交中…")
                 : gap > 0 ? com.baixingai.voicedrop.ui.I18n.format(this, "算力不够 · 还差 %s", format(gap))
@@ -513,6 +620,16 @@ public final class BookWritingActivity extends VoiceDropActivity {
             }
             return false;
         });
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("bookSeed", seed == null ? "" : seed.getText().toString());
+        state.putString("authorDraft", author.draft());
+        state.putString("loadedAuthor", author.loadedName());
+        state.putBoolean("authorKnown", author.loadedName() != null);
+        state.putBoolean("authorEdited", author.edited());
+        state.putBoolean("hidden", hidden);
     }
 
     @Override public void onBackPressed() { finishWithPageTransition(); }

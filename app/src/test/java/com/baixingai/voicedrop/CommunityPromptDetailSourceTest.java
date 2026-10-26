@@ -36,7 +36,7 @@ public class CommunityPromptDetailSourceTest {
         String article = between(source,
                 "protected void showCommunityPost(CommunityStore.Post post, ArticleDoc doc, boolean animateOpen)",
                 "protected void showCommunityPromptPost(");
-        assertTrue(article.contains("renderArticleBody(content, article.body, doc)"));
+        assertTrue(article.contains("renderArticleBody(content, article.body, doc, readingScale)"));
         assertTrue(article.contains("renderReplies(repliesSection, fullReplies, post)"));
         assertTrue(article.contains("recordingBarContainer"));
     }

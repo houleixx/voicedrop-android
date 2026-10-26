@@ -15,11 +15,11 @@ public final class BookWritingApiContractTest {
         String source = read("BookWritingActivity.java");
 
         assertTrue(source.contains("API = \"https://lab.jianshuo.dev/api/book\""));
-        assertTrue(source.contains("new JSONObject().put(\"seed\", value)"));
-        assertTrue(source.contains("new AuthStore(this).bearer()"));
+        assertTrue(source.contains("service.submit(value, authorSnapshot, requestedHidden)"));
+        assertTrue(source.contains("String submissionBearer = authorBearer"));
         assertTrue(source.contains("postJson(API,"));
         assertTrue(source.contains("new HttpClient.RequestOptions().readTimeoutMs(30_000)"));
-        assertTrue(source.contains("BookWritingResult.from(response.code, response.text())"));
+        assertTrue(source.contains("SettingsStore.nameBody(name)"));
     }
 
     private static String read(String name) throws Exception {

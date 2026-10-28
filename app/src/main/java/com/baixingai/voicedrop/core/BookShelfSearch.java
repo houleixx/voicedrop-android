@@ -12,13 +12,16 @@ import java.util.Map;
 
 /** Shared shelf filtering and substring search; the shelf remains the visibility authority. */
 public final class BookShelfSearch {
-    public static final String ALL = "全部", MINE = "我的";
+    public static final String ALL = "全部", MINE = "我的", VIDEO = "视频";
     public static final List<String> CATEGORIES = Collections.unmodifiableList(Arrays.asList(
             "商业", "投资", "AI", "科学", "人文", "身心", "生活", "故事"));
     private BookShelfSearch() {}
 
     public static List<String> filters(List<BookShelfIndex.Book> books) {
         List<String> result = new ArrayList<>(Arrays.asList(ALL, MINE));
+        for (BookShelfIndex.Book book : books) {
+            if (book.video) { result.add(VIDEO); break; }
+        }
         for (String category : CATEGORIES) {
             for (BookShelfIndex.Book book : books) {
                 if (category.equals(book.category)) { result.add(category); break; }
@@ -79,7 +82,9 @@ public final class BookShelfSearch {
                                      Map<String, Entry> index) {
         List<Match> result = new ArrayList<>();
         for (BookShelfIndex.Book book : books) {
-            if (MINE.equals(filter) ? !book.mine : !ALL.equals(filter) && !filter.equals(book.category)) continue;
+            if (MINE.equals(filter) ? !book.mine
+                    : VIDEO.equals(filter) ? !book.video
+                    : !ALL.equals(filter) && !filter.equals(book.category)) continue;
             String hit = hit(book, query, index == null ? null : index.get(book.slug));
             if (hit != null) result.add(new Match(book, hit));
         }

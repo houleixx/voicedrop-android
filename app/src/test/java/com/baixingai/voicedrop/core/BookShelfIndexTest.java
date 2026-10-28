@@ -4,6 +4,17 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class BookShelfIndexTest {
+    @Test public void videoFlagRequiresBooleanTrueAndLegacyCacheDefaultsToFalse() {
+        java.util.List<BookShelfIndex.Book> books = BookShelfIndex.parse("""
+                {"books":[{"slug":"video","video":true},{"slug":"legacy"},
+                {"slug":"false","video":false},{"slug":"null","video":null},
+                {"slug":"string","video":"true"},{"slug":"number","video":1}]}
+                """);
+        assertEquals(6, books.size());
+        assertTrue(books.get(0).video);
+        for (int i = 1; i < books.size(); i++) assertFalse(books.get(i).video);
+    }
+
     @Test public void ownershipRequiresTrueAndCategorySupportsLegacyAndNullValues() {
         java.util.List<BookShelfIndex.Book> books = BookShelfIndex.parse("{\"books\":[" +
                 "{\"slug\":\"a\",\"mine\":true,\"category\":\"AI\"}," +

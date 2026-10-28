@@ -952,6 +952,7 @@ public final class I18n {
         copy.put("生活", "Lifestyle");
         copy.put("故事", "Stories");
         copy.put("搜索书架", "Search bookshelf");
+        copy.put("视频", "Video");
         copy.put("搜书名、作者、章节", "Search books, authors, chapters");
         copy.put("清空", "Clear");
         copy.put("正在翻章节…", "Searching chapters…");

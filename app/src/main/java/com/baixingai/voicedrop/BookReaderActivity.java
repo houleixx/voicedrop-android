@@ -31,6 +31,7 @@ import android.widget.PopupWindow;
 import android.widget.TextView;
 import com.baixingai.voicedrop.core.BookShelfIndex;
 import com.baixingai.voicedrop.core.BookShareTarget;
+import com.baixingai.voicedrop.core.BookReaderLoadState;
 import com.baixingai.voicedrop.data.AuthStore;
 import com.baixingai.voicedrop.data.BookShelfCache;
 import com.baixingai.voicedrop.data.WechatMiniProgramShare;
@@ -72,6 +73,7 @@ public final class BookReaderActivity extends VoiceDropActivity {
                     + "document.head.appendChild(style);}})();";
     private WebView web;
     private LoadingStateView loadingState;
+    private final BookReaderLoadState readerLoad = new BookReaderLoadState();
     private BookReviseBottomSheet reviseSheet;
     private final ExecutorService shareIo = Executors.newSingleThreadExecutor();
     private final ExecutorService bookIo = Executors.newSingleThreadExecutor();
@@ -116,6 +118,7 @@ public final class BookReaderActivity extends VoiceDropActivity {
 
         FrameLayout content = new FrameLayout(this);
         web = new WebView(this);
+        web.setVisibility(View.INVISIBLE);
         web.setBackgroundColor(Theme.BG);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
@@ -138,13 +141,25 @@ public final class BookReaderActivity extends VoiceDropActivity {
             }
 
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                readerLoad.start(url);
                 showLoading();
             }
 
             @Override public void onPageFinished(WebView view, String url) {
                 updateShareLocation(view, url);
-                view.evaluateJavascript(MATCH_NATIVE_BACKGROUND_SCRIPT, null);
-                hideLoading();
+                long generation = readerLoad.finished(url);
+                if (generation < 0) return;
+                view.evaluateJavascript(MATCH_NATIVE_BACKGROUND_SCRIPT, ignored -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    // Page-finished alone does not guarantee the next draw contains the page.
+                    view.postVisualStateCallback(generation, new WebView.VisualStateCallback() {
+                        @Override public void onComplete(long requestId) {
+                            if (!isFinishing() && !isDestroyed() && readerLoad.reveal(requestId)) {
+                                hideLoading();
+                            }
+                        }
+                    });
+                });
             }
 
             @Override public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
@@ -154,6 +169,7 @@ public final class BookReaderActivity extends VoiceDropActivity {
             @Override public void onReceivedError(WebView view, WebResourceRequest request,
                                                   WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
+                    readerLoad.cancel();
                     hideLoading();
                     SimpleToast.show(BookReaderActivity.this, I18n.text(BookReaderActivity.this, "书籍加载失败，请检查网络后重试"));
                 }
@@ -176,12 +192,14 @@ public final class BookReaderActivity extends VoiceDropActivity {
     }
 
     private void showLoading() {
+        if (web != null) web.setVisibility(View.INVISIBLE);
         if (loadingState == null) return;
         loadingState.setVisibility(View.VISIBLE);
         loadingState.bringToFront();
     }
 
     private void hideLoading() {
+        if (web != null) web.setVisibility(View.VISIBLE);
         if (loadingState != null) loadingState.setVisibility(View.GONE);
     }
 
@@ -627,6 +645,7 @@ public final class BookReaderActivity extends VoiceDropActivity {
     }
 
     @Override protected void onDestroy() {
+        readerLoad.cancel();
         if (reviseSheet != null) reviseSheet.dismiss();
         if (web != null) web.destroy();
         shareIo.shutdownNow();

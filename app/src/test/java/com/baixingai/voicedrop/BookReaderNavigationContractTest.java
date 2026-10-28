@@ -83,7 +83,10 @@ public final class BookReaderNavigationContractTest {
         assertTrue(reader.contains("onPageStarted(WebView view"));
         assertTrue(reader.contains("onPageFinished(WebView view"));
         assertTrue(reader.contains("html,body{background:#FAF6EF!important}"));
-        assertTrue(reader.contains("view.evaluateJavascript(MATCH_NATIVE_BACKGROUND_SCRIPT, null)"));
+        assertTrue(reader.contains("view.evaluateJavascript(MATCH_NATIVE_BACKGROUND_SCRIPT, ignored ->"));
+        assertTrue(reader.contains("view.postVisualStateCallback(generation"));
+        assertTrue(reader.contains("readerLoad.reveal(requestId)"));
+        assertTrue(reader.contains("web.setVisibility(View.INVISIBLE)"));
         assertTrue(reader.contains("request.isForMainFrame()"));
         assertTrue(reader.contains("new FrameLayout.LayoutParams(-1, dp(180), Gravity.TOP)"));
         assertTrue(reader.contains("loadingParams.topMargin = dp(20)"));

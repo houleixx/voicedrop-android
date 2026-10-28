@@ -16,6 +16,31 @@ public final class BookShelfSearchTest {
             + "{\"slug\":\"ai\",\"toc\":[{\"t\":\"模型\",\"b\":\"LEARNING examples\"}]},"
             + "{\"slug\":\"private-other-account\",\"sub\":\"潮汐\"}]}");
 
+    @Test public void videoFilterAppearsAfterMineOnlyWhileVideoBooksExist() {
+        List<BookShelfIndex.Book> shelf = BookShelfIndex.parse("""
+                {"books":[{"slug":"story","video":true,"category":"故事"},
+                {"slug":"ai","category":"AI","video":false}]}
+                """);
+        assertEquals(Arrays.asList("全部", "我的", "视频", "AI", "故事"), BookShelfSearch.filters(shelf));
+        assertEquals(Arrays.asList("全部", "我的", "AI"), BookShelfSearch.filters(shelf.subList(1, 2)));
+        assertEquals(Arrays.asList("全部", "我的"), BookShelfSearch.filters(java.util.Collections.emptyList()));
+    }
+
+    @Test public void videoFilterIntersectsMetadataAndChapterSearchWithoutAddingIndexOnlyBooks() {
+        List<BookShelfIndex.Book> shelf = BookShelfIndex.parse("""
+                {"books":[{"slug":"story","title":"旅途","video":true},
+                {"slug":"ai","title":"机器学习"}]}
+                """);
+        assertEquals(1, BookShelfSearch.select(shelf, BookShelfSearch.VIDEO, "", null).size());
+        assertEquals("story", BookShelfSearch.select(shelf, BookShelfSearch.VIDEO, "旅途", null).get(0).book.slug);
+        List<BookShelfSearch.Match> found = BookShelfSearch.select(shelf, BookShelfSearch.VIDEO, "潮汐", index);
+        assertEquals(1, found.size());
+        assertEquals("story", found.get(0).book.slug);
+        assertEquals("港口", found.get(0).chapter);
+        assertTrue(BookShelfSearch.select(shelf, BookShelfSearch.VIDEO, "learning", index).isEmpty());
+        assertEquals(2, BookShelfSearch.select(shelf, BookShelfSearch.ALL, "", null).size());
+    }
+
     @Test public void filtersUseCanonicalOrderAndOnlyPresentKnownCategories() {
         assertEquals(Arrays.asList("全部", "我的", "AI", "故事"), BookShelfSearch.filters(books));
         assertEquals(3, BookShelfSearch.select(books, "全部", "", null).size());

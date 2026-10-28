@@ -439,6 +439,11 @@ public final class BooksShelfPanel extends LinearLayout {
             cover.addView(image, new FrameLayout.LayoutParams(-1, -1));
             coverLoader.load(book, book.coverUrl(Api.publicWebBase()), image);
         }
+        if (book.video) {
+            View mark = new VideoPlayMark(getContext());
+            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            cover.addView(mark, new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER));
+        }
         if (book.hidden) addHiddenBadge(cover);
         cell.addView(cover, new LinearLayout.LayoutParams(-1, -2));
         String meta = book.chapters > 0 ? I18n.format(getContext(), "%d 章", book.chapters) : book.sub;
@@ -573,6 +578,36 @@ public final class BooksShelfPanel extends LinearLayout {
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
             int width = MeasureSpec.getSize(widthSpec);
             super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(Math.round(width / 0.7f), MeasureSpec.EXACTLY));
+        }
+    }
+
+    /** Decorative only: tapping the mark still opens the book through the parent cell. */
+    private static final class VideoPlayMark extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path triangle = new Path();
+
+        VideoPlayMark(Context context) { super(context); }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float scale = getWidth() / 40f;
+            canvas.save();
+            canvas.scale(scale, scale);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0x50000000);
+            canvas.drawCircle(20, 20, 19.4f, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.2f);
+            paint.setColor(0x99ffffff);
+            canvas.drawCircle(20, 20, 19.4f, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0xd9ffffff);
+            triangle.reset();
+            triangle.moveTo(16, 13);
+            triangle.lineTo(27, 20);
+            triangle.lineTo(16, 27);
+            triangle.close();
+            canvas.drawPath(triangle, paint);
+            canvas.restore();
         }
     }
 

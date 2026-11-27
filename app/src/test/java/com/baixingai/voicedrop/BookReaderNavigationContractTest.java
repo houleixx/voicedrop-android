@@ -95,6 +95,19 @@ public final class BookReaderNavigationContractTest {
         assertTrue(titleBar.contains("headingParams.rightMargin = dp(64)"));
     }
 
+    @Test public void bookDownloadProgressReservesHeaderSpaceAndUsesThemeColors() throws Exception {
+        String reader = read("BookReaderActivity.java");
+        int titleBar = reader.indexOf("page.addView(titleBar,");
+        int progressBar = reader.indexOf("page.addView(downloadProgress, downloadParams)");
+        int content = reader.indexOf("page.addView(content,");
+        assertTrue(titleBar >= 0 && titleBar < progressBar && progressBar < content);
+        assertTrue(reader.contains("progress < 0 ? View.INVISIBLE : View.VISIBLE"));
+        assertTrue(reader.contains("available ? RemixIconGlyph.REFRESH : RemixIconGlyph.DOWNLOAD"));
+        assertTrue(reader.contains("readingOffline ? RemixIconGlyph.LINK : RemixIconGlyph.BOOK_OPEN"));
+        assertTrue(reader.contains("downloadProgress.setProgressTintList(ColorStateList.valueOf(Theme.ACCENT))"));
+        assertTrue(reader.contains("downloadProgress.setProgressBackgroundTintList(ColorStateList.valueOf(Theme.ACCENT_SOFT))"));
+    }
+
     private static String read(String name) throws Exception {
         Path path = Paths.get("src/main/java/com/baixingai/voicedrop", name);
         if (!Files.exists(path)) path = Paths.get("app", path.toString());

@@ -1,6 +1,7 @@
 package com.baixingai.voicedrop;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -15,6 +16,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.content.ContentValues;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.os.Bundle;
 import android.os.Build;
 import android.os.Environment;
@@ -22,18 +24,22 @@ import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.WebResourceError;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.PopupWindow;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import com.baixingai.voicedrop.core.BookShelfIndex;
 import com.baixingai.voicedrop.core.BookShareTarget;
 import com.baixingai.voicedrop.core.BookReaderLoadState;
 import com.baixingai.voicedrop.data.AuthStore;
 import com.baixingai.voicedrop.data.BookShelfCache;
+import com.baixingai.voicedrop.data.BookOfflineStore;
 import com.baixingai.voicedrop.data.WechatMiniProgramShare;
 import com.baixingai.voicedrop.net.HttpClient;
 import com.baixingai.voicedrop.net.Api;
@@ -50,6 +56,7 @@ import com.baixingai.voicedrop.ui.ShareBottomSheet;
 import com.baixingai.voicedrop.ui.SimpleToast;
 import com.baixingai.voicedrop.ui.SystemBarDefaults;
 import com.baixingai.voicedrop.ui.Theme;
+import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -65,6 +72,7 @@ import java.util.concurrent.Executors;
 /** In-app web reader for a published VoiceDrop book. */
 public final class BookReaderActivity extends VoiceDropActivity {
     private static final int REQUEST_WRITE_DOWNLOADS = 301;
+    private static final ExecutorService OFFLINE_DOWNLOADS = Executors.newFixedThreadPool(2);
     private static final String MATCH_NATIVE_BACKGROUND_SCRIPT =
             "(function(){var id='voicedrop-native-background';"
                     + "var style=document.getElementById(id);"
@@ -72,6 +80,11 @@ public final class BookReaderActivity extends VoiceDropActivity {
                     + "style.textContent='html,body{background:#FAF6EF!important}';"
                     + "document.head.appendChild(style);}})();";
     private WebView web;
+    private BookOfflineStore offlineBook;
+    private volatile boolean readingOffline;
+    private TextView offlineLabel;
+    private ProgressBar downloadProgress;
+    private final Runnable refreshDownloadProgress = this::refreshExistingDownload;
     private LoadingStateView loadingState;
     private final BookReaderLoadState readerLoad = new BookReaderLoadState();
     private BookReviseBottomSheet reviseSheet;
@@ -117,6 +130,11 @@ public final class BookReaderActivity extends VoiceDropActivity {
         page.addView(titleBar, new LinearLayout.LayoutParams(-1, -2));
 
         FrameLayout content = new FrameLayout(this);
+        String slug = getIntent().getStringExtra("slug");
+        if (slug != null && slug.matches("[A-Za-z0-9_-]+")) {
+            offlineBook = new BookOfflineStore(getFilesDir(), Api.publicWebBase(), slug);
+            readingOffline = offlineBook.available();
+        }
         web = new WebView(this);
         web.setVisibility(View.INVISIBLE);
         web.setBackgroundColor(Theme.BG);
@@ -131,8 +149,16 @@ public final class BookReaderActivity extends VoiceDropActivity {
             }
         });
         web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return readingOffline ? offlineBook.serve(request) : null;
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String destination = request == null || request.getUrl() == null ? "" : request.getUrl().toString();
+                if (readingOffline && request != null && request.isForMainFrame() && !offlineBook.contains(request.getUrl())) {
+                    SimpleToast.show(BookReaderActivity.this, I18n.text(BookReaderActivity.this,
+                            "这部分没有下载到本地，联网后可以看"));
+                    return true;
+                }
                 if (destination.startsWith("https://jianshuo.dev/agent/books/pdf/")) {
                     downloadBookPdf();
                     return true;
@@ -181,12 +207,27 @@ public final class BookReaderActivity extends VoiceDropActivity {
         FrameLayout.LayoutParams loadingParams = new FrameLayout.LayoutParams(-1, dp(180), Gravity.TOP);
         loadingParams.topMargin = dp(20);
         content.addView(loadingState, loadingParams);
+        downloadProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        downloadProgress.setProgressTintList(ColorStateList.valueOf(Theme.ACCENT));
+        downloadProgress.setProgressBackgroundTintList(ColorStateList.valueOf(Theme.ACCENT_SOFT));
+        downloadProgress.setContentDescription(I18n.text(this, "下载进度"));
+        LinearLayout.LayoutParams downloadParams = new LinearLayout.LayoutParams(-1, dp(5));
+        downloadParams.setMargins(dp(20), 0, dp(20), dp(6));
+        // Reserve the space below the header so progress never moves the reader.
+        page.addView(downloadProgress, downloadParams);
+        updateDownloadProgress(-1);
+
+        offlineLabel = new TextView(this);
+        offlineLabel.setText(I18n.text(this, "离线阅读"));
+        offlineLabel.setTextColor(Theme.SECONDARY);
+        offlineLabel.setPadding(dp(16), dp(4), dp(16), dp(4));
+        offlineLabel.setVisibility(readingOffline ? View.VISIBLE : View.GONE);
+        page.addView(offlineLabel, new LinearLayout.LayoutParams(-1, -2));
         page.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(page);
 
-        String slug = getIntent().getStringExtra("slug");
-        if (slug != null && slug.matches("[A-Za-z0-9_-]+")) {
-            web.loadUrl(Api.publicWebBase() + "/books/" + slug + "/");
+        if (offlineBook != null) {
+            openBook(readingOffline);
             loadOwnership();
         }
     }
@@ -206,6 +247,13 @@ public final class BookReaderActivity extends VoiceDropActivity {
     @Override protected void onResume() {
         super.onResume();
         applyReadingFont();
+        if (offlineBook != null && offlineBook.downloading()) refreshExistingDownload();
+    }
+
+    private void refreshExistingDownload() {
+        int progress = BookOfflineStore.downloadProgress(getIntent().getStringExtra("slug"));
+        updateDownloadProgress(progress);
+        if (progress >= 0) downloadProgress.postDelayed(refreshDownloadProgress, 250);
     }
 
     private void applyReadingFont() {
@@ -257,6 +305,25 @@ public final class BookReaderActivity extends VoiceDropActivity {
         });
         menu.addView(fontRow);
 
+        if (offlineBook != null) {
+            boolean available = offlineBook.available();
+            if (downloadProgress.getVisibility() == View.VISIBLE) {
+                addOfflineMenuRow(menu, popupRef,
+                        I18n.text(this, "正在下载书籍…") + " " + downloadProgress.getProgress() + "%",
+                        RemixIconGlyph.DOWNLOAD, null);
+            } else {
+                addOfflineMenuRow(menu, popupRef, available ? "重新下载" : "下载到本地",
+                        available ? RemixIconGlyph.REFRESH : RemixIconGlyph.DOWNLOAD, this::downloadOfflineBook);
+            }
+            if (available) {
+                addOfflineMenuRow(menu, popupRef, readingOffline ? "在线阅读" : "离线阅读",
+                        readingOffline ? RemixIconGlyph.LINK : RemixIconGlyph.BOOK_OPEN, () -> openBook(!readingOffline));
+                if (downloadProgress.getVisibility() != View.VISIBLE) {
+                    addOfflineMenuRow(menu, popupRef, "删除本地副本", RemixIconGlyph.DELETE_BIN_LINE, this::confirmRemoveOfflineBook);
+                }
+            }
+        }
+
         int popupWidth = dp(220);
         PopupWindow popup = new PopupWindow(menu, popupWidth, -2, true);
         popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
@@ -266,6 +333,78 @@ public final class BookReaderActivity extends VoiceDropActivity {
                 PopupMenuPosition.rightAlignedXOffset(anchor.getWidth(), popupWidth) - dp(5),
                 dp(10));
         popupRef[0] = popup;
+    }
+
+    private void addOfflineMenuRow(LinearLayout menu, PopupWindow[] popup, String text, String glyph, Runnable action) {
+        addMenuDivider(menu);
+        LinearLayout row = bookMenuRow(text, glyph, Theme.SECONDARY);
+        if (action == null) {
+            row.setEnabled(false);
+            row.setAlpha(0.6f);
+        } else {
+            row.setOnClickListener(ignored -> {
+                popup[0].dismiss();
+                action.run();
+            });
+        }
+        menu.addView(row);
+    }
+
+    private void openBook(boolean offline) {
+        readingOffline = offline;
+        web.getSettings().setCacheMode(offline ? WebSettings.LOAD_NO_CACHE : WebSettings.LOAD_DEFAULT);
+        web.loadUrl(offlineBook.readerUrl());
+        offlineLabel.setVisibility(offline ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateDownloadProgress(int progress) {
+        if (progress >= 0) downloadProgress.setProgress(progress);
+        downloadProgress.setVisibility(progress < 0 ? View.INVISIBLE : View.VISIBLE);
+    }
+
+    private void downloadOfflineBook() {
+        if (offlineBook.downloading() || downloadProgress.getVisibility() == View.VISIBLE) return;
+        updateDownloadProgress(0);
+        SimpleToast.show(this, I18n.text(this, "开始下载，可以先接着看"));
+        BookOfflineStore store = offlineBook;
+        WeakReference<BookReaderActivity> reader = new WeakReference<>(this);
+        OFFLINE_DOWNLOADS.execute(() -> {
+            int missingAudio = -1;
+            try {
+                missingAudio = store.download(progress -> {
+                    BookReaderActivity activity = reader.get();
+                    if (activity != null) activity.runOnUiThread(() -> {
+                        if (!activity.isDestroyed()) activity.updateDownloadProgress(progress);
+                    });
+                });
+            } catch (Exception ignored) {}
+            int result = missingAudio;
+            BookReaderActivity activity = reader.get();
+            if (activity != null) activity.runOnUiThread(() -> {
+                if (activity.isDestroyed() || activity.isFinishing()) return;
+                activity.updateDownloadProgress(-1);
+                String message = result < 0 ? "下载失败，请检查网络后重试"
+                        : result > 0 ? "书籍已下载，部分章节音频未下载" : "已下载到本地";
+                SimpleToast.show(activity, I18n.text(activity, message));
+            });
+        });
+    }
+
+    private void confirmRemoveOfflineBook() {
+        if (offlineBook.downloading() || downloadProgress.getVisibility() == View.VISIBLE) return;
+        new AlertDialog.Builder(this)
+                .setTitle(I18n.text(this, "删除本地副本"))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> bookIo.execute(() -> {
+                    boolean removed = false;
+                    try { offlineBook.remove(); removed = true; } catch (java.io.IOException ignored) {}
+                    boolean success = removed;
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || isFinishing()) return;
+                        if (success && readingOffline) openBook(false);
+                        if (!success) SimpleToast.show(this, I18n.text(this, "删除失败"));
+                    });
+                })).show();
     }
 
     /** Downloads the public PDF endpoint instead of asking WebView to handle an attachment. */
@@ -646,6 +785,7 @@ public final class BookReaderActivity extends VoiceDropActivity {
 
     @Override protected void onDestroy() {
         readerLoad.cancel();
+        if (downloadProgress != null) downloadProgress.removeCallbacks(refreshDownloadProgress);
         if (reviseSheet != null) reviseSheet.dismiss();
         if (web != null) web.destroy();
         shareIo.shutdownNow();

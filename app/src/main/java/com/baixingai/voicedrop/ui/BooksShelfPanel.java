@@ -3,6 +3,7 @@ package com.baixingai.voicedrop.ui;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -26,6 +27,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -40,6 +42,7 @@ import com.baixingai.voicedrop.core.BookShelfSearchState;
 import com.baixingai.voicedrop.data.AuthStore;
 import com.baixingai.voicedrop.data.BookShelfCache;
 import com.baixingai.voicedrop.data.BookCoverLoader;
+import com.baixingai.voicedrop.data.BookOfflineStore;
 import com.baixingai.voicedrop.net.HttpClient;
 import com.baixingai.voicedrop.net.Api;
 import java.util.ArrayList;
@@ -58,6 +61,8 @@ public final class BooksShelfPanel extends LinearLayout {
     private final ShelfAdapter shelfAdapter;
     private final AuthStore auth;
     private BookShelfCache shelfCache;
+    private String renderedShelfJson;
+    private long shelfRequestGeneration;
     private List<BookShelfIndex.Book> books = new ArrayList<>();
     private boolean initialLoadPending;
     private boolean shelfFailed;
@@ -95,7 +100,7 @@ public final class BooksShelfPanel extends LinearLayout {
         shelves.setLayoutManager(new LinearLayoutManager(context));
         shelves.setClipChildren(false);
         shelves.setClipToPadding(false);
-        shelves.setPadding(dp(20), dp(6), dp(20), dp(20));
+        shelves.setPadding(dp(20), dp(15), dp(20), dp(20));
         shelfAdapter = new ShelfAdapter();
         shelves.setAdapter(shelfAdapter);
         refresher.addView(shelves, new PullRefreshLayout.LayoutParams(-1, -1));
@@ -104,7 +109,8 @@ public final class BooksShelfPanel extends LinearLayout {
         refresher.setOnRefreshListener(() -> load(false));
         addView(refresher, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        books = BookShelfIndex.parse(shelfCache.read());
+        renderedShelfJson = shelfCache.read();
+        books = BookShelfIndex.parse(renderedShelfJson);
         initialLoadPending = books.isEmpty();
         render();
         load(true);
@@ -112,18 +118,23 @@ public final class BooksShelfPanel extends LinearLayout {
 
     private void load(boolean quiet) {
         if (disposed) return;
-        removeCallbacks(searchRequest);
-        long requestGeneration = searchState.invalidate();
-        shelfFailed = false;
-        if (!quiet) refresher.setRefreshing(true);
+        long requestGeneration = ++shelfRequestGeneration;
         String requestIdentity = auth.libraryCacheIdentity();
-        if (!shelfCache.matches(requestIdentity)) {
+        boolean accountChanged = !shelfCache.matches(requestIdentity);
+        if (accountChanged) {
             shelfCache = new BookShelfCache(getContext(), requestIdentity);
-            books = BookShelfIndex.parse(shelfCache.read());
+            renderedShelfJson = shelfCache.read();
+            books = BookShelfIndex.parse(renderedShelfJson);
             initialLoadPending = books.isEmpty();
             selectedFilter = BookShelfSearch.ALL;
         }
-        render();
+        if (!quiet) refresher.setRefreshing(true);
+        if (accountChanged || !quiet) {
+            removeCallbacks(searchRequest);
+            searchState.invalidate();
+            shelfFailed = false;
+            render();
+        }
         BookShelfCache requestCache = shelfCache;
         String bearer = auth.bearer();
         io.execute(() -> {
@@ -135,26 +146,32 @@ public final class BooksShelfPanel extends LinearLayout {
             } catch (Exception ignored) {}
             String result = raw;
             post(() -> {
-                if (disposed || !searchState.isCurrent(requestGeneration)) return;
+                if (disposed || requestGeneration != shelfRequestGeneration) return;
                 if (!requestCache.matches(auth.libraryCacheIdentity())) {
                     refreshForCurrentAccount();
                     return;
                 }
-                shelfCache = requestCache;
-                if (result != null) {
-                    requestCache.store(result);
+                boolean booksChanged = result != null && !result.equals(renderedShelfJson);
+                if (result != null) requestCache.store(result);
+                if (booksChanged) {
+                    renderedShelfJson = result;
                     books = BookShelfIndex.parse(result);
+                    removeCallbacks(searchRequest);
+                    searchState.invalidate();
                 }
-                shelfFailed = result == null;
+                boolean failed = result == null;
+                boolean showNewStatus = initialLoadPending || (books.isEmpty() && shelfFailed != failed);
+                shelfFailed = failed;
                 initialLoadPending = false;
-                render();
+                // A quiet refresh with the same snapshot keeps the existing cells and cover images.
+                if (booksChanged || showNewStatus) render();
                 refresher.setRefreshing(false);
                 scheduleSearch();
             });
         });
     }
 
-    /** Called by the hosting activity after login, logout, or an account import. */
+    /** Refreshes on resume while keeping the displayed shelf until its data changes. */
     public void refreshForCurrentAccount() {
         load(true);
     }
@@ -445,6 +462,11 @@ public final class BooksShelfPanel extends LinearLayout {
             cover.addView(mark, new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER));
         }
         if (book.hidden) addHiddenBadge(cover);
+        if (book.slug.matches("[A-Za-z0-9_-]+")) {
+            FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.BOTTOM | Gravity.END);
+            badgeParams.setMargins(0, 0, dp(6), dp(6));
+            cover.addView(new DownloadBadge(book.slug), badgeParams);
+        }
         cell.addView(cover, new LinearLayout.LayoutParams(-1, -2));
         String meta = book.chapters > 0 ? I18n.format(getContext(), "%d 章", book.chapters) : book.sub;
         if (!book.category.isEmpty()) meta = (meta == null || meta.isEmpty() ? "" : meta + " · ") + I18n.text(getContext(), book.category);
@@ -456,6 +478,60 @@ public final class BooksShelfPanel extends LinearLayout {
             cell.addView(hit, new LinearLayout.LayoutParams(-1, -2));
         }
         return cell;
+    }
+
+    private final class DownloadBadge extends FrameLayout {
+        private final BookOfflineStore store;
+        private final ProgressBar spinner;
+        private final RemixIconView downloaded;
+        private final Runnable refresh = this::update;
+
+        DownloadBadge(String slug) {
+            super(BooksShelfPanel.this.getContext());
+            store = new BookOfflineStore(getContext().getFilesDir(), Api.publicWebBase(), slug);
+            GradientDrawable background = new GradientDrawable();
+            background.setShape(GradientDrawable.OVAL);
+            background.setColor(0x73000000);
+            setBackground(background);
+            spinner = new ProgressBar(getContext(), null, android.R.attr.progressBarStyleSmall);
+            spinner.setIndeterminateTintList(ColorStateList.valueOf(Color.WHITE));
+            addView(spinner, new FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER));
+            downloaded = new RemixIconView(getContext());
+            downloaded.setIcon(RemixIconGlyph.DOWNLOAD);
+            downloaded.setTextSize(14);
+            downloaded.setTextColor(Color.WHITE);
+            addView(downloaded, new FrameLayout.LayoutParams(dp(15), dp(15), Gravity.CENTER));
+            setAlpha(0f);
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            update();
+        }
+
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == View.VISIBLE) update();
+            else removeCallbacks(refresh);
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            removeCallbacks(refresh);
+            super.onDetachedFromWindow();
+        }
+
+        private void update() {
+            removeCallbacks(refresh);
+            if (!isAttachedToWindow() || getWindowVisibility() != View.VISIBLE) return;
+            boolean downloading = store.downloading();
+            boolean available = store.available();
+            setAlpha(downloading || available ? 1f : 0f);
+            spinner.setVisibility(downloading ? View.VISIBLE : View.GONE);
+            downloaded.setVisibility(!downloading && available ? View.VISIBLE : View.GONE);
+            setContentDescription(downloading ? I18n.text(getContext(), "正在下载书籍…")
+                    : available ? I18n.text(getContext(), "已下载到本地") : null);
+            if (downloading) postDelayed(refresh, 300);
+        }
     }
 
     private void addBookTypography(FrameLayout cover, BookShelfIndex.Book book) {

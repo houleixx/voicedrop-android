@@ -32,7 +32,10 @@ public final class ApiRouteIntegrationContractTest {
         String writer = read("BookWritingActivity.java") + read("BookReviseBottomSheet.java");
 
         assertTrue(shelf.contains("Api.publicWebBase() + \"/books/?format=json\""));
-        assertTrue(reader.contains("new BookOfflineStore(getFilesDir(), Api.publicWebBase(), slug)"));
+        assertTrue(reader.contains("String readerBase = Api.publicWebBase()"));
+        assertTrue(reader.contains("new BookOfflineStore(getFilesDir(), readerBase, slug)"));
+        assertTrue(reader.contains("BookVideoOrderBridge.install(web, readerBase, slug"));
+        assertTrue(read("BookVideoOrderBridge.java").contains("https://lab.jianshuo.dev/api/video-book?slug="));
         assertTrue(reader.contains("web.loadUrl(offlineBook.readerUrl())"));
         assertTrue(read("data/BookOfflineStore.java").contains("base + \"/books/\" + slug"));
         assertTrue(reader.contains("String root = \"https://voicedrop.cn/books/\""));

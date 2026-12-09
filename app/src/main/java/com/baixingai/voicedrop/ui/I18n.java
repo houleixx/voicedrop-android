@@ -927,6 +927,7 @@ public final class I18n {
         copy.put("书籍加载失败，请检查网络后重试", "Couldn't load book. Check your connection and try again.");
         copy.put("正在加载书籍…", "Loading book…");
         copy.put("取消隐藏", "Unhide");
+        copy.put("登录后才能开始制作", "Sign in to start creating the animated edition.");
         copy.put("隐藏本书", "Hide this book");
         copy.put("修改这本书", "Edit this book");
         copy.put("已隐藏，书架上看不到了", "Hidden; it no longer appears on your shelf");

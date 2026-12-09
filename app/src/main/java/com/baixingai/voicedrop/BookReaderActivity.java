@@ -14,6 +14,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.content.ContentValues;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -40,6 +42,7 @@ import com.baixingai.voicedrop.core.BookReaderLoadState;
 import com.baixingai.voicedrop.data.AuthStore;
 import com.baixingai.voicedrop.data.BookShelfCache;
 import com.baixingai.voicedrop.data.BookOfflineStore;
+import com.baixingai.voicedrop.data.BookSpeech;
 import com.baixingai.voicedrop.data.WechatMiniProgramShare;
 import com.baixingai.voicedrop.net.HttpClient;
 import com.baixingai.voicedrop.net.Api;
@@ -81,6 +84,7 @@ public final class BookReaderActivity extends VoiceDropActivity {
                     + "document.head.appendChild(style);}})();";
     private WebView web;
     private BookOfflineStore offlineBook;
+    private BookSpeech bookSpeech;
     private volatile boolean readingOffline;
     private TextView offlineLabel;
     private ProgressBar downloadProgress;
@@ -91,6 +95,7 @@ public final class BookReaderActivity extends VoiceDropActivity {
     private final ExecutorService shareIo = Executors.newSingleThreadExecutor();
     private final ExecutorService bookIo = Executors.newSingleThreadExecutor();
     private String currentPageUrl;
+    private String mainFrameUrl;
     private String currentPageTitle;
     private boolean isMine;
     private boolean isHidden;
@@ -131,15 +136,20 @@ public final class BookReaderActivity extends VoiceDropActivity {
 
         FrameLayout content = new FrameLayout(this);
         String slug = getIntent().getStringExtra("slug");
+        String readerBase = Api.publicWebBase();
         if (slug != null && slug.matches("[A-Za-z0-9_-]+")) {
-            offlineBook = new BookOfflineStore(getFilesDir(), Api.publicWebBase(), slug);
+            offlineBook = new BookOfflineStore(getFilesDir(), readerBase, slug);
             readingOffline = offlineBook.available();
+            bookSpeech = new BookSpeech(this);
         }
         web = new WebView(this);
         web.setVisibility(View.INVISIBLE);
         web.setBackgroundColor(Theme.BG);
         web.getSettings().setJavaScriptEnabled(true);
         web.getSettings().setDomStorageEnabled(true);
+        AuthStore readerAuth = new AuthStore(this);
+        boolean hasVideoBridge = BookVideoOrderBridge.install(web, readerBase, slug, readerAuth, bookIo,
+                () -> mainFrameUrl);
         applyReadingFont();
         // WebView does not save attachment responses itself. The in-page PDF link is
         // therefore routed to the native PDF downloader.
@@ -150,11 +160,15 @@ public final class BookReaderActivity extends VoiceDropActivity {
         });
         web.setWebViewClient(new WebViewClient() {
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                return readingOffline ? offlineBook.serve(request) : null;
+                return readingOffline ? offlineBook.serve(request, hasInternet(), bookSpeech) : null;
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String destination = request == null || request.getUrl() == null ? "" : request.getUrl().toString();
                 if (readingOffline && request != null && request.isForMainFrame() && !offlineBook.contains(request.getUrl())) {
+                    if (offlineBook.isVideoPage(request.getUrl()) && hasInternet()) {
+                        setOfflineMode(false);
+                        return false;
+                    }
                     SimpleToast.show(BookReaderActivity.this, I18n.text(BookReaderActivity.this,
                             "这部分没有下载到本地，联网后可以看"));
                     return true;
@@ -167,6 +181,7 @@ public final class BookReaderActivity extends VoiceDropActivity {
             }
 
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                mainFrameUrl = url;
                 readerLoad.start(url);
                 showLoading();
             }
@@ -175,6 +190,9 @@ public final class BookReaderActivity extends VoiceDropActivity {
                 updateShareLocation(view, url);
                 long generation = readerLoad.finished(url);
                 if (generation < 0) return;
+                if (!hasVideoBridge && !readingOffline && BookVideoOrderBridge.isVideoPage(url, readerBase, slug)) {
+                    orderVideoOnLegacyWebView(view, url, slug, readerAuth);
+                }
                 view.evaluateJavascript(MATCH_NATIVE_BACKGROUND_SCRIPT, ignored -> {
                     if (isFinishing() || isDestroyed()) return;
                     // Page-finished alone does not guarantee the next draw contains the page.
@@ -350,10 +368,38 @@ public final class BookReaderActivity extends VoiceDropActivity {
         menu.addView(row);
     }
 
+    /** Older system WebViews can use the waiting page's existing status polling. */
+    private void orderVideoOnLegacyWebView(WebView view, String url, String slug, AuthStore auth) {
+        view.evaluateJavascript("Boolean(document.getElementById('logbox') && document.getElementById('st'))", waiting -> {
+            if (!"true".equals(waiting) || !url.equals(mainFrameUrl) || isFinishing() || isDestroyed()) return;
+            bookIo.execute(() -> {
+                String state = BookVideoOrderBridge.order(slug, auth).optString("state");
+                if ("login_required".equals(state)) runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed() && url.equals(mainFrameUrl)) {
+                        SimpleToast.show(this, I18n.text(this, "登录后才能开始制作"));
+                    }
+                });
+            });
+        });
+    }
+
+    private boolean hasInternet() {
+        ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+        if (manager == null) return false;
+        NetworkCapabilities capabilities = manager.getNetworkCapabilities(manager.getActiveNetwork());
+        return capabilities != null && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+    }
+
     private void openBook(boolean offline) {
+        setOfflineMode(offline);
+        web.loadUrl(offlineBook.readerUrl());
+    }
+
+    private void setOfflineMode(boolean offline) {
         readingOffline = offline;
         web.getSettings().setCacheMode(offline ? WebSettings.LOAD_NO_CACHE : WebSettings.LOAD_DEFAULT);
-        web.loadUrl(offlineBook.readerUrl());
+        // A tap on “听本章” may wait for synthesis before the player receives its source.
+        web.getSettings().setMediaPlaybackRequiresUserGesture(!offline);
         offlineLabel.setVisibility(offline ? View.VISIBLE : View.GONE);
     }
 
@@ -787,6 +833,7 @@ public final class BookReaderActivity extends VoiceDropActivity {
         readerLoad.cancel();
         if (downloadProgress != null) downloadProgress.removeCallbacks(refreshDownloadProgress);
         if (reviseSheet != null) reviseSheet.dismiss();
+        if (bookSpeech != null) bookSpeech.close();
         if (web != null) web.destroy();
         shareIo.shutdownNow();
         bookIo.shutdownNow();
